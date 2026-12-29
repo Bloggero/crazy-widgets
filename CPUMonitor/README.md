@@ -9,8 +9,10 @@ Widget de escritorio ultra-ligero y moderno para Windows desarrollado en C# + WP
 - **Monitor de CPU en Tiempo Real:** Porcentaje de uso global.
 - **Monitor de Temperatura Multi-Fuente:**
   - Soporta Intel (Core / Package / Core Max) y AMD Ryzen (Tctl / Tdie / CCD).
-  - Soporta GPU (NVIDIA, AMD Radeon, Intel Arc) y Placa Base (SuperIO).
-  - Fallback automático a WMI (`MSAcpi_ThermalZoneTemperature` y contadores ACPI).
+  - Compatible con Windows 10 (versión 2004/build 19041 o posterior) y Windows 11.
+  - Selector de compatibilidad de temperatura en **Configuración → Temperatura del CPU** (Automático, Windows 10, Windows 11).
+  - Sensores directos del CPU mediante LibreHardwareMonitor; el sensor de socket y las zonas térmicas de Windows se usan como alternativas identificadas con `~`.
+  - La temperatura de GPU se obtiene por separado y nunca se muestra como temperatura del CPU.
   - Colores dinámicos según el umbral térmico (Normal, >70°C Templado, >85°C Alerta).
 - **Monitor de RAM:** Porcentaje de uso y memoria exacta en GB utilizados / totales.
 - **Monitor de Red y Disco:** Descarga/Subida en tiempo real y porcentaje de actividad del disco.
@@ -50,4 +52,27 @@ publish\CPUMonitor.exe
 
 - Para la lectura precisa y completa de los registros MSR de la CPU (temperatura interna del silicio Intel/AMD), Windows requiere permisos de administrador para cargar el controlador de bajo nivel de LibreHardwareMonitor.
 - El archivo `app.manifest` ya solicita elevación automática (`requireAdministrator`).
-- En caso de ejecutarse sin permisos de administrador, el monitor activa automáticamente los sensores de GPU y los fallbacks ACPI/WMI del sistema.
+- La disponibilidad depende del hardware, firmware, permisos y políticas de seguridad de Windows. No es necesario desactivar las protecciones de Windows para usar el widget.
+
+## Seleccionar la lectura de temperatura
+
+| Perfil | Orden si no hay sensor directo del CPU ni del socket |
+| --- | --- |
+| Automático (predeterminado) | Detecta Windows 11 a partir del build 22000; en los builds anteriores utiliza Windows 10. |
+| Windows 10 | ACPI `MSAcpi_ThermalZoneTemperature`, después `Win32_PerfFormattedData_Counters_ThermalZoneInformation`. |
+| Windows 11 | Contador `Win32_PerfFormattedData_Counters_ThermalZoneInformation`, después ACPI `MSAcpi_ThermalZoneTemperature`. |
+
+La selección se guarda con las demás opciones y se aplica en la siguiente actualización sin reiniciar el widget. Ambos perfiles prueban el otro proveedor si el primero no devuelve un valor válido o falla. Las consultas WMI se limitan a una cada dos segundos por perfil, incluso si no hay sensores disponibles.
+
+El símbolo `~` identifica una lectura de socket o zona térmica (aproximación, no temperatura interna del procesador). Si ningún proveedor ofrece un valor válido, se muestra `--°C`. El detalle del CPU indica la fuente y el perfil utilizados. Windows no expone una temperatura interna del CPU universal para todos los equipos; un sensor ausente o bloqueado puede hacer que no esté disponible en ambos perfiles.
+
+## Validación
+
+Con .NET 8 SDK instalado, desde la carpeta `CPUMonitor`:
+
+```powershell
+dotnet build CPUMonitor.csproj -c Release
+dotnet run --project tests/CPUMonitor.Tests.csproj -c Release
+```
+
+Las pruebas verifican selección automática/manual, persistencia y compatibilidad de configuraciones anteriores, orden y fallback de proveedores, conversión de unidades, descarte de zonas no válidas y caché sin valores obsoletos. Para validar sensores reales, abrir el widget elevado en Windows 10 y Windows 11, guardar cada perfil y comprobar la actualización, fuente y persistencia tras reiniciar. Comparar una lectura directa del CPU con la de un monitor de hardware de confianza; las lecturas `~` pueden diferir porque no representan necesariamente el mismo sensor.

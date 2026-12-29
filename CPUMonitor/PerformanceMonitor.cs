@@ -68,9 +68,7 @@ public sealed class PerformanceMonitor : IDisposable
     // =========================================
     // WMI FALLBACK CACHE
     // =========================================
-    private DateTime _lastWmiCheck = DateTime.MinValue;
-    private double _lastWmiTemperature;
-    private string _lastWmiSource = "";
+    private readonly TemperatureFallbackCache _temperatureFallbackCache = new();
 
     public string TemperatureDebug { get; private set; } = "";
     public string TemperatureSource { get; private set; } = "Iniciando...";
@@ -117,7 +115,7 @@ public sealed class PerformanceMonitor : IDisposable
     // =========================================
     // ESTADÍSTICAS COMPLETAS
     // =========================================
-    public PerformanceStats GetStats()
+    public PerformanceStats GetStats(TemperatureMode temperatureMode = TemperatureMode.Auto)
     {
         double cpu = GetCpuUsage();
 
@@ -139,10 +137,7 @@ public sealed class PerformanceMonitor : IDisposable
         }
 
         // TEMPERATURA (CPU, GPU, Placa Base o WMI)
-        GetSystemTemperatures(
-            out double cpuTemp,
-            out double gpuTemp,
-            out string tempSource);
+        var temperature = GetSystemTemperatures(temperatureMode, out double gpuTemp);
 
         // RED
         GetNetworkUsage(
@@ -160,9 +155,10 @@ public sealed class PerformanceMonitor : IDisposable
             ram,
             usedGb,
             totalGb,
-            cpuTemp,
+            temperature.Celsius,
             gpuTemp,
-            tempSource,
+            temperature.Source,
+            temperature.IsApproximate,
             downloadMbps,
             uploadMbps,
             diskUsage,
@@ -428,82 +424,66 @@ public sealed class PerformanceMonitor : IDisposable
     // =========================================
     // TEMPERATURA ROBUSTA (MULTIFUENTE + FALLBACK)
     // =========================================
-    private void GetSystemTemperatures(
-        out double cpuTemp,
-        out double gpuTemp,
-        out string source)
+    private TemperatureReading GetSystemTemperatures(
+        TemperatureMode mode, out double gpuTemp)
     {
-        cpuTemp = 0;
         gpuTemp = 0;
-        source = "";
+        var reading = TemperatureReading.Unavailable;
+        double bestCpuSocket = 0;
 
         if (_lhmOpened)
         {
             try
             {
-                _computer.Accept(_sharedVisitor);
-
                 double bestCpuPackage = 0;
                 double maxCpuCore = 0;
                 double sumCpuCore = 0;
                 int coreCount = 0;
 
-                double bestMoboTemp = 0;
                 double bestGpuTemp = 0;
-                string gpuName = "";
-
                 foreach (IHardware hw in _computer.Hardware)
                 {
-                    switch (hw.HardwareType)
+                    // A failing GPU or motherboard sensor must not prevent CPU readings.
+                    try
                     {
-                        case HardwareType.Cpu:
-                            ProcessCpuHardware(hw, ref bestCpuPackage, ref maxCpuCore, ref sumCpuCore, ref coreCount);
-                            break;
-
-                        case HardwareType.Motherboard:
-                            ProcessMoboHardware(hw, ref bestMoboTemp);
-                            break;
-
-                        case HardwareType.GpuNvidia:
-                        case HardwareType.GpuAmd:
-                        case HardwareType.GpuIntel:
-                            ProcessGpuHardware(hw, ref bestGpuTemp, ref gpuName);
-                            break;
+                        hw.Accept(_sharedVisitor);
+                        switch (hw.HardwareType)
+                        {
+                            case HardwareType.Cpu:
+                                ProcessCpuHardware(hw, ref bestCpuPackage, ref maxCpuCore, ref sumCpuCore, ref coreCount);
+                                break;
+                            case HardwareType.Motherboard:
+                                ProcessMoboHardware(hw, ref bestCpuSocket);
+                                break;
+                            case HardwareType.GpuNvidia:
+                            case HardwareType.GpuAmd:
+                            case HardwareType.GpuIntel:
+                                ProcessGpuHardware(hw, ref bestGpuTemp);
+                                break;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        TemperatureDebug = $"Error al leer {hw.Name}: {ex.Message}";
                     }
                 }
 
                 // Determinar la mejor temperatura de CPU
                 if (bestCpuPackage > 0)
                 {
-                    cpuTemp = bestCpuPackage;
-                    source = "CPU (Package / Tctl)";
+                    reading = new TemperatureReading(bestCpuPackage, "CPU (Package / Tctl)");
                 }
                 else if (maxCpuCore > 0)
                 {
-                    cpuTemp = maxCpuCore;
-                    source = "CPU (Core Max)";
+                    reading = new TemperatureReading(maxCpuCore, "CPU (Core Max)");
                 }
                 else if (coreCount > 0 && sumCpuCore > 0)
                 {
-                    cpuTemp = sumCpuCore / coreCount;
-                    source = "CPU (Core Promedio)";
-                }
-                else if (bestMoboTemp > 0)
-                {
-                    cpuTemp = bestMoboTemp;
-                    source = "Motherboard (CPU Socket)";
+                    reading = new TemperatureReading(sumCpuCore / coreCount, "CPU (Core Promedio)");
                 }
 
-                if (bestGpuTemp > 0)
-                {
-                    gpuTemp = bestGpuTemp;
-                    if (cpuTemp <= 0)
-                    {
-                        // Si la CPU no tiene sensor legible (sin admin), mostrar temperatura GPU
-                        cpuTemp = bestGpuTemp;
-                        source = string.IsNullOrEmpty(gpuName) ? "GPU Core" : $"GPU ({gpuName})";
-                    }
-                }
+                // GPU temperature is separate and must never replace CPU temperature.
+                gpuTemp = bestGpuTemp;
             }
             catch (Exception ex)
             {
@@ -514,21 +494,20 @@ public sealed class PerformanceMonitor : IDisposable
         // =========================================
         // FALLBACK WMI SI AÚN NO HAY TEMPERATURA
         // =========================================
-        if (cpuTemp <= 0)
+        if (!reading.IsValid && bestCpuSocket > 0)
         {
-            double wmiTemp = GetWmiThermalZoneTemperature(out string wmiSrc);
-            if (wmiTemp > 0)
-            {
-                cpuTemp = wmiTemp;
-                source = wmiSrc;
-            }
-            else
-            {
-                source = "Sin sensor (Ejecutar como Administrador)";
-            }
+            reading = new TemperatureReading(bestCpuSocket, "CPU Socket (placa base)", IsApproximate: true);
         }
 
-        TemperatureSource = source;
+        if (!reading.IsValid)
+        {
+            var resolvedMode = TemperaturePolicy.Resolve(mode, Environment.OSVersion.Version.Build);
+            reading = _temperatureFallbackCache.Read(resolvedMode, Environment.TickCount64,
+                () => TemperaturePolicy.ReadNativeFallback(resolvedMode, ReadAcpiTemperature, ReadThermalCounter));
+        }
+
+        TemperatureSource = reading.Source;
+        return reading;
     }
 
     private static void ProcessCpuHardware(
@@ -544,10 +523,15 @@ public sealed class PerformanceMonitor : IDisposable
                 continue;
 
             double val = sensor.Value.Value;
-            if (val <= 5 || val > 125)
+            if (!double.IsFinite(val) || val <= 5 || val > 125)
                 continue;
 
             string name = sensor.Name.ToLowerInvariant();
+
+            // Distance-to-TjMax and thermal limits are not actual temperatures.
+            if (name.Contains("distance") || name.Contains("tjmax") ||
+                name.Contains("limit") || name.Contains("target"))
+                continue;
 
             if (name.Contains("package") || name.Contains("tctl") || name.Contains("tdie") || name.Contains("total"))
             {
@@ -583,11 +567,11 @@ public sealed class PerformanceMonitor : IDisposable
                 continue;
 
             double val = sensor.Value.Value;
-            if (val <= 10 || val > 115)
+            if (!double.IsFinite(val) || val <= 10 || val > 115)
                 continue;
 
             string name = sensor.Name.ToLowerInvariant();
-            if (name.Contains("cpu") || name.Contains("system") || name.Contains("temp #1"))
+            if (name.Contains("cpu") || name.Contains("socket"))
             {
                 if (val > bestMoboTemp)
                     bestMoboTemp = val;
@@ -600,7 +584,7 @@ public sealed class PerformanceMonitor : IDisposable
         }
     }
 
-    private static void ProcessGpuHardware(IHardware hw, ref double bestGpuTemp, ref string gpuName)
+    private static void ProcessGpuHardware(IHardware hw, ref double bestGpuTemp)
     {
         foreach (ISensor sensor in hw.Sensors)
         {
@@ -608,7 +592,7 @@ public sealed class PerformanceMonitor : IDisposable
                 continue;
 
             double val = sensor.Value.Value;
-            if (val <= 10 || val > 120)
+            if (!double.IsFinite(val) || val <= 10 || val > 120)
                 continue;
 
             string name = sensor.Name.ToLowerInvariant();
@@ -617,7 +601,6 @@ public sealed class PerformanceMonitor : IDisposable
                 if (val > bestGpuTemp)
                 {
                     bestGpuTemp = val;
-                    gpuName = hw.Name;
                 }
             }
         }
@@ -626,69 +609,45 @@ public sealed class PerformanceMonitor : IDisposable
     // =========================================
     // FALLBACK WMI (ACPI Thermal Zone)
     // =========================================
-    private double GetWmiThermalZoneTemperature(out string source)
+    private TemperatureReading ReadAcpiTemperature() => ReadThermalZones(
+        @"root\WMI", "MSAcpi_ThermalZoneTemperature", "InstanceName", "CurrentTemperature",
+        TemperaturePolicy.FromAcpiTenthsKelvin, "Zona térmica ACPI (WMI)");
+
+    private TemperatureReading ReadThermalCounter() => ReadThermalZones(
+        @"root\cimv2", "Win32_PerfFormattedData_Counters_ThermalZoneInformation", "Name", "Temperature",
+        TemperaturePolicy.FromCounterKelvin, "Contador de zona térmica (WMI)");
+
+    private TemperatureReading ReadThermalZones(string scope, string className, string nameProperty,
+        string temperatureProperty, Func<uint, double> convert, string source)
     {
-        // Consultar WMI cada 2 segundos máximo para no sobrecargar el subsistema WMI
-        if ((DateTime.UtcNow - _lastWmiCheck).TotalSeconds < 2.0 && _lastWmiTemperature > 0)
-        {
-            source = _lastWmiSource;
-            return _lastWmiTemperature;
-        }
-
-        _lastWmiCheck = DateTime.UtcNow;
-        source = "";
-
         try
         {
-            using var searcher = new ManagementObjectSearcher(
-                @"root\WMI",
-                "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
-
-            foreach (ManagementObject obj in searcher.Get())
+            var options = new System.Management.EnumerationOptions
             {
-                if (obj["CurrentTemperature"] is uint tempTenthsKelvin && tempTenthsKelvin > 2732)
+                ReturnImmediately = true,
+                Timeout = TimeSpan.FromSeconds(1)
+            };
+            using var searcher = new ManagementObjectSearcher(scope,
+                $"SELECT {nameProperty}, {temperatureProperty} FROM {className}", options);
+            using var results = searcher.Get();
+            var zones = new List<(string Name, double Celsius)>();
+
+            foreach (ManagementObject obj in results)
+            {
+                using (obj)
                 {
-                    double celsius = (tempTenthsKelvin - 2732) / 10.0;
-                    if (celsius is > 10 and < 125)
-                    {
-                        _lastWmiTemperature = celsius;
-                        _lastWmiSource = "ACPI Thermal Zone (WMI)";
-                        source = _lastWmiSource;
-                        return celsius;
-                    }
+                    if (obj[temperatureProperty] is uint value)
+                        zones.Add((obj[nameProperty]?.ToString() ?? "", convert(value)));
                 }
             }
+
+            return TemperaturePolicy.SelectThermalZone(zones, source);
         }
-        catch
+        catch (Exception ex)
         {
-            // Intentar WMI CIMv2 PerfFormattedData
-            try
-            {
-                using var searcher2 = new ManagementObjectSearcher(
-                    @"root\cimv2",
-                    "SELECT Temperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation");
-
-                foreach (ManagementObject obj in searcher2.Get())
-                {
-                    if (obj["Temperature"] is uint tempKelvin && tempKelvin > 273)
-                    {
-                        double celsius = tempKelvin - 273.15;
-                        if (celsius is > 10 and < 125)
-                        {
-                            _lastWmiTemperature = celsius;
-                            _lastWmiSource = "Thermal Zone (WMI)";
-                            source = _lastWmiSource;
-                            return celsius;
-                        }
-                    }
-                }
-            }
-            catch
-            {
-            }
+            TemperatureDebug = $"{source}: {ex.Message}";
+            return TemperatureReading.Unavailable;
         }
-
-        return 0;
     }
 
     // =========================================
@@ -726,6 +685,7 @@ public readonly record struct PerformanceStats(
     double CpuTemperature,
     double GpuTemperature,
     string TemperatureSource,
+    bool IsTemperatureApproximate,
     double DownloadMbps,
     double UploadMbps,
     double DiskUsage,

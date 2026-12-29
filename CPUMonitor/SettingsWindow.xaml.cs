@@ -60,6 +60,9 @@ public partial class SettingsWindow : Window
             ShowCpuUptime =
                 settings.ShowCpuUptime,
 
+            TemperatureMode =
+                settings.TemperatureMode,
+
             Theme =
                 settings.Theme
         };
@@ -126,6 +129,9 @@ public partial class SettingsWindow : Window
 
         CpuUptimeCheck.IsChecked =
             Settings.ShowCpuUptime;
+
+        TemperatureModeComboBox.SelectedIndex = Enum.IsDefined(Settings.TemperatureMode)
+            ? (int)Settings.TemperatureMode : 0;
 
         HotkeyBox.Text =
             hotkeyText;
@@ -333,6 +339,13 @@ public partial class SettingsWindow : Window
 
         Settings.ShowCpuUptime =
             CpuUptimeCheck.IsChecked == true;
+
+        Settings.TemperatureMode = TemperatureModeComboBox.SelectedIndex switch
+        {
+            1 => TemperatureMode.Windows10,
+            2 => TemperatureMode.Windows11,
+            _ => TemperatureMode.Auto
+        };
 
         if (ThemeComboBox.SelectedItem is System.Windows.Controls.ComboBoxItem selectedTheme &&
             selectedTheme.Tag is string themeTag)

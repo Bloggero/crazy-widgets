@@ -27,6 +27,8 @@
 
   <ItemGroup>
     <Resource Include="Assets\**" />
+    <Compile Remove="tests\**\*.cs" />
+    <InternalsVisibleTo Include="CPUMonitor.Tests" />
   </ItemGroup>
 
 </Project>

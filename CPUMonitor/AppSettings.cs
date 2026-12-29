@@ -31,6 +31,8 @@ public sealed class AppSettings
 
     public bool MonthlyNetworkOnlyActiveProfile { get; set; } = true;
 
+    public TemperatureMode TemperatureMode { get; set; } = TemperatureMode.Auto;
+
 
     // =========================================
     // TEMA

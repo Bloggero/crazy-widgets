@@ -113,7 +113,8 @@ public partial class MainWindow : Window
 
         try
         {
-            var stats = await Task.Run(() => _monitor.GetStats());
+            var temperatureMode = _settings.TemperatureMode;
+            var stats = await Task.Run(() => _monitor.GetStats(temperatureMode));
 
             // CPU
             CpuText.Text = $"{stats.CpuUsage:0}%";
@@ -122,19 +123,28 @@ public partial class MainWindow : Window
             CpuUptimeText.Text = PerformanceMonitor.FormatUptime(stats.Uptime);
 
             // TEMPERATURA
-            if (stats.CpuTemperature > 0)
+            // A sample already in flight when settings change belongs to the old profile.
+            if (temperatureMode == _settings.TemperatureMode && stats.CpuTemperature > 0)
             {
-                CpuTemperatureText.Text = $"{stats.CpuTemperature:0}°C";
+                string prefix = stats.IsTemperatureApproximate ? "~" : "";
+                CpuTemperatureText.Text = $"{prefix}{stats.CpuTemperature:0}°C";
                 UpdateTemperatureColor(stats.CpuTemperature);
             }
-            else
+            else if (temperatureMode == _settings.TemperatureMode)
             {
                 CpuTemperatureText.Text = "--°C";
-                CpuTemperatureText.Foreground = Brushes.White;
+                CpuTemperatureText.Foreground = _normalTempBrush;
             }
 
-            string tempDisplay = stats.CpuTemperature > 0 ? $"{stats.CpuTemperature:0}°C ({stats.TemperatureSource})" : "No disponible";
-            CpuPanel.ToolTip = $"CPU\n• Uso: {stats.CpuUsage:0}%\n• Temperatura: {tempDisplay}\n• Tiempo activo: {PerformanceMonitor.FormatUptime(stats.Uptime)} ({PerformanceMonitor.FormatUptimeFriendly(stats.Uptime)})";
+            if (temperatureMode == _settings.TemperatureMode)
+            {
+                string tempDisplay = stats.CpuTemperature > 0
+                    ? $"{CpuTemperatureText.Text} ({stats.TemperatureSource})" + (stats.IsTemperatureApproximate ? " — aproximada, no interna del CPU" : "")
+                    : $"No disponible ({stats.TemperatureSource})";
+                string profile = TemperaturePolicy.Resolve(temperatureMode, Environment.OSVersion.Version.Build) == TemperatureMode.Windows11
+                    ? "Windows 11" : "Windows 10";
+                CpuPanel.ToolTip = $"CPU\n• Uso: {stats.CpuUsage:0}%\n• Temperatura: {tempDisplay}\n• Perfil: {profile}\n• Tiempo activo: {PerformanceMonitor.FormatUptime(stats.Uptime)} ({PerformanceMonitor.FormatUptimeFriendly(stats.Uptime)})";
+            }
 
             // RAM
             RamText.Text = $"{stats.RamUsage:0}%";
@@ -1018,11 +1028,18 @@ public partial class MainWindow : Window
 
         if (dialog.ShowDialog() == true)
         {
+            bool temperatureModeChanged = _settings.TemperatureMode != dialog.Settings.TemperatureMode;
             _settings = dialog.Settings;
             _settings.Left = Left;
             _settings.Top = Top;
             _settingsManager.Save(_settings);
             ApplySettings();
+            if (temperatureModeChanged)
+            {
+                CpuTemperatureText.Text = "--°C";
+                CpuTemperatureText.Foreground = _normalTempBrush;
+                CpuPanel.ToolTip = "Actualizando lectura de temperatura...";
+            }
             RegisterHotkey();
             _hasMonthlyData = false;
             _ = UpdateMonthlyNetworkStatsAsync();

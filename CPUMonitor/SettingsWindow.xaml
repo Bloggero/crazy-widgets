@@ -129,6 +129,33 @@
                 </GroupBox>
 
 
+                <GroupBox Header="Temperatura del CPU"
+                          FontSize="13"
+                          FontWeight="SemiBold"
+                          Foreground="#1F2937"
+                          Padding="12,10,12,12"
+                          Margin="0,0,0,16">
+                    <StackPanel>
+                        <TextBlock Text="Compatibilidad de lectura:"
+                                   FontWeight="Normal"
+                                   Margin="0,0,0,8"/>
+                        <ComboBox x:Name="TemperatureModeComboBox"
+                                  Height="32"
+                                  FontSize="13"
+                                  VerticalContentAlignment="Center">
+                            <ComboBoxItem Content="Automático (recomendado)"/>
+                            <ComboBoxItem Content="Windows 10"/>
+                            <ComboBoxItem Content="Windows 11"/>
+                        </ComboBox>
+                        <TextBlock Text="Prioriza el sensor del CPU. Si no está disponible, consulta zonas térmicas de Windows. El símbolo ~ indica una lectura aproximada."
+                                   TextWrapping="Wrap"
+                                   Foreground="#6B7280"
+                                   FontSize="11"
+                                   FontWeight="Normal"
+                                   Margin="0,8,0,0"/>
+                    </StackPanel>
+                </GroupBox>
+
                 <!-- INDICADORES -->
                 <GroupBox Header="Indicadores"
                           FontSize="13"
