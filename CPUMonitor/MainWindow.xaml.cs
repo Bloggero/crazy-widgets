@@ -82,6 +82,69 @@ public partial class MainWindow : Window
 
         _timer.Start();
         Timer_Tick(null, EventArgs.Empty);
+
+        // Prompt once after startup if the PawnIO driver required by LHM 0.9.6 is missing.
+        if (!PawnIoManager.IsDriverInstalled && !_settings.PawnIoPromptDismissed)
+        {
+            _ = Dispatcher.BeginInvoke(
+                DispatcherPriority.ApplicationIdle,
+                new Func<Task>(PromptInstallPawnIoAsync));
+        }
+    }
+
+    private async Task PromptInstallPawnIoAsync()
+    {
+        if (PawnIoManager.IsDriverInstalled || _settings.PawnIoPromptDismissed)
+            return;
+
+        var answer = MessageBox.Show(
+            this,
+            "Para medir la temperatura real del CPU en Windows 10 y Windows 11 se requiere el controlador firmado PawnIO (usado por LibreHardwareMonitor).\n\n" +
+            "Sin él, Windows solo ofrece zonas térmicas del firmware que en muchos equipos se quedan fijas (por ejemplo en 25 °C).\n\n" +
+            "¿Deseas descargar e instalar PawnIO ahora?\n(También puedes hacerlo más tarde desde Configuración → Temperatura del CPU.)",
+            "CPU Monitor — Controlador PawnIO",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Information);
+
+        if (answer != MessageBoxResult.Yes)
+        {
+            _settings.PawnIoPromptDismissed = true;
+            _settingsManager.Save(_settings);
+            return;
+        }
+
+        CpuPanel.ToolTip = "Instalando controlador PawnIO...";
+        var result = await PawnIoManager.DownloadAndInstallAsync();
+
+        if (result.Outcome == PawnIoInstallOutcome.Installed)
+        {
+            MessageBox.Show(
+                this,
+                "PawnIO se instaló correctamente. El widget se reiniciará ahora para activar la lectura real del CPU.",
+                "CPU Monitor",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            _allowClose = true;
+            PawnIoManager.RestartApplication();
+        }
+        else if (result.Outcome == PawnIoInstallOutcome.RebootRequired)
+        {
+            MessageBox.Show(
+                this,
+                result.Message,
+                "CPU Monitor",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        else if (result.Outcome == PawnIoInstallOutcome.Failed)
+        {
+            MessageBox.Show(
+                this,
+                result.Message,
+                "CPU Monitor — Error al instalar PawnIO",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
     }
 
     protected override void OnLocationChanged(EventArgs e)
@@ -139,11 +202,18 @@ public partial class MainWindow : Window
             if (temperatureMode == _settings.TemperatureMode)
             {
                 string tempDisplay = stats.CpuTemperature > 0
-                    ? $"{CpuTemperatureText.Text} ({stats.TemperatureSource})" + (stats.IsTemperatureApproximate ? " — aproximada, no interna del CPU" : "")
+                    ? $"{CpuTemperatureText.Text} ({stats.TemperatureSource})" +
+                      (stats.IsTemperatureApproximate ? " — aproximada, no interna del CPU" : "") +
+                      (stats.IsTemperatureLikelyStatic ? "\n⚠ Lectura fija del firmware (no refleja la temperatura real)" : "")
                     : $"No disponible ({stats.TemperatureSource})";
+                string driverNote = !PawnIoManager.IsLoadedInCurrentProcess
+                    ? PawnIoManager.NeedsRestartToActivate
+                        ? "\n• Controlador: PawnIO instalado (reinicia el widget para activarlo)"
+                        : "\n• Controlador: PawnIO no instalado (Configuración → Temperatura del CPU)"
+                    : "";
                 string profile = TemperaturePolicy.Resolve(temperatureMode, Environment.OSVersion.Version.Build) == TemperatureMode.Windows11
                     ? "Windows 11" : "Windows 10";
-                CpuPanel.ToolTip = $"CPU\n• Uso: {stats.CpuUsage:0}%\n• Temperatura: {tempDisplay}\n• Perfil: {profile}\n• Tiempo activo: {PerformanceMonitor.FormatUptime(stats.Uptime)} ({PerformanceMonitor.FormatUptimeFriendly(stats.Uptime)})";
+                CpuPanel.ToolTip = $"CPU\n• Uso: {stats.CpuUsage:0}%\n• Temperatura: {tempDisplay}\n• Perfil: {profile}{driverNote}\n• Tiempo activo: {PerformanceMonitor.FormatUptime(stats.Uptime)} ({PerformanceMonitor.FormatUptimeFriendly(stats.Uptime)})";
             }
 
             // RAM
@@ -1150,6 +1220,11 @@ public partial class MainWindow : Window
                 Focus();
             }
         });
+    }
+
+    public void PrepareForExit()
+    {
+        _allowClose = true;
     }
 
     private void ExitApplication()

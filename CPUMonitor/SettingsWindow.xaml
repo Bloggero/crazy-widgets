@@ -153,6 +153,31 @@
                                    FontSize="11"
                                    FontWeight="Normal"
                                    Margin="0,8,0,0"/>
+                        <Border Background="#F3F4F6"
+                                BorderBrush="#E5E7EB"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="10,8"
+                                Margin="0,10,0,0">
+                            <StackPanel>
+                                <TextBlock x:Name="PawnIoStatusText"
+                                           Text="Comprobando controlador PawnIO..."
+                                           TextWrapping="Wrap"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Foreground="#374151"/>
+                                <Button x:Name="InstallPawnIoButton"
+                                        Content="Instalar controlador PawnIO"
+                                        Height="28"
+                                        Margin="0,8,0,0"
+                                        HorizontalAlignment="Left"
+                                        Padding="12,0"
+                                        FontSize="12"
+                                        FontWeight="Normal"
+                                        Visibility="Collapsed"
+                                        Click="InstallPawnIoButton_Click"/>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </GroupBox>
 

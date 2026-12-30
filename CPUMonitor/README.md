@@ -48,11 +48,13 @@ publish\CPUMonitor.exe
 
 ---
 
-## Permisos de Administrador y Sensores
+## Permisos de Administrador, PawnIO y Sensores
 
-- Para la lectura precisa y completa de los registros MSR de la CPU (temperatura interna del silicio Intel/AMD), Windows requiere permisos de administrador para cargar el controlador de bajo nivel de LibreHardwareMonitor.
+- `LibreHardwareMonitorLib` 0.9.6 utiliza el controlador firmado **PawnIO** (en lugar del antiguo `WinRing0`, bloqueado por Windows Defender en Windows 10 y 11) para leer los registros MSR del CPU (Intel `IA32_THERM_STATUS` / `IA32_PACKAGE_THERM_STATUS` y AMD `Tctl`/`Tdie`/`SMU`).
+- **Sin PawnIO instalado**, `LibreHardwareMonitor` no devuelve sensores internos del CPU y Windows recurre a zonas térmicas ACPI/WMI del firmware, que en muchos equipos (por ejemplo laptops Dell) devuelven un valor fijo como `~25 °C`.
+- Si **PawnIO** no está instalado, CPUMonitor lo detecta automáticamente y ofrece descargarlo e instalarlo desde el instalador oficial firmado (`PawnIO_setup.exe`, verificando su firma digital Authenticode) al iniciar o desde **Configuración → Temperatura del CPU**. También puedes colocar `PawnIO_setup.exe` junto a `CPUMonitor.exe` para instalación sin conexión.
 - El archivo `app.manifest` ya solicita elevación automática (`requireAdministrator`).
-- La disponibilidad depende del hardware, firmware, permisos y políticas de seguridad de Windows. No es necesario desactivar las protecciones de Windows para usar el widget.
+- No es necesario desactivar las protecciones de Windows ni Memory Integrity (HVCI) para usar el widget.
 
 ## Seleccionar la lectura de temperatura
 

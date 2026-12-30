@@ -162,7 +162,8 @@ public sealed class PerformanceMonitor : IDisposable
             downloadMbps,
             uploadMbps,
             diskUsage,
-            uptime);
+            uptime,
+            temperature.IsLikelyStatic);
     }
 
     // =========================================
@@ -501,6 +502,9 @@ public sealed class PerformanceMonitor : IDisposable
 
         if (!reading.IsValid)
         {
+            if (!PawnIoManager.IsLoadedInCurrentProcess)
+                TemperatureDebug = "PawnIO no está activo; usando zona térmica de Windows como alternativa.";
+
             var resolvedMode = TemperaturePolicy.Resolve(mode, Environment.OSVersion.Version.Build);
             reading = _temperatureFallbackCache.Read(resolvedMode, Environment.TickCount64,
                 () => TemperaturePolicy.ReadNativeFallback(resolvedMode, ReadAcpiTemperature, ReadThermalCounter));
@@ -609,17 +613,9 @@ public sealed class PerformanceMonitor : IDisposable
     // =========================================
     // FALLBACK WMI (ACPI Thermal Zone)
     // =========================================
-    private TemperatureReading ReadAcpiTemperature() => ReadThermalZones(
-        @"root\WMI", "MSAcpi_ThermalZoneTemperature", "InstanceName", "CurrentTemperature",
-        TemperaturePolicy.FromAcpiTenthsKelvin, "Zona térmica ACPI (WMI)");
-
-    private TemperatureReading ReadThermalCounter() => ReadThermalZones(
-        @"root\cimv2", "Win32_PerfFormattedData_Counters_ThermalZoneInformation", "Name", "Temperature",
-        TemperaturePolicy.FromCounterKelvin, "Contador de zona térmica (WMI)");
-
-    private TemperatureReading ReadThermalZones(string scope, string className, string nameProperty,
-        string temperatureProperty, Func<uint, double> convert, string source)
+    private TemperatureReading ReadAcpiTemperature()
     {
+        const string source = "Zona térmica ACPI (WMI)";
         try
         {
             var options = new System.Management.EnumerationOptions
@@ -627,8 +623,8 @@ public sealed class PerformanceMonitor : IDisposable
                 ReturnImmediately = true,
                 Timeout = TimeSpan.FromSeconds(1)
             };
-            using var searcher = new ManagementObjectSearcher(scope,
-                $"SELECT {nameProperty}, {temperatureProperty} FROM {className}", options);
+            using var searcher = new ManagementObjectSearcher(@"root\WMI",
+                "SELECT InstanceName, CurrentTemperature FROM MSAcpi_ThermalZoneTemperature", options);
             using var results = searcher.Get();
             var zones = new List<(string Name, double Celsius)>();
 
@@ -636,8 +632,8 @@ public sealed class PerformanceMonitor : IDisposable
             {
                 using (obj)
                 {
-                    if (obj[temperatureProperty] is uint value)
-                        zones.Add((obj[nameProperty]?.ToString() ?? "", convert(value)));
+                    if (TryReadUInt(obj["CurrentTemperature"], out uint value))
+                        zones.Add((obj["InstanceName"]?.ToString() ?? "", TemperaturePolicy.FromAcpiTenthsKelvin(value)));
                 }
             }
 
@@ -647,6 +643,78 @@ public sealed class PerformanceMonitor : IDisposable
         {
             TemperatureDebug = $"{source}: {ex.Message}";
             return TemperatureReading.Unavailable;
+        }
+    }
+
+    private TemperatureReading ReadThermalCounter()
+    {
+        const string source = "Contador de zona térmica (WMI)";
+        try
+        {
+            var options = new System.Management.EnumerationOptions
+            {
+                ReturnImmediately = true,
+                Timeout = TimeSpan.FromSeconds(1)
+            };
+            using var searcher = new ManagementObjectSearcher(@"root\cimv2",
+                "SELECT Name, Temperature, HighPrecisionTemperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation", options);
+            using var results = searcher.Get();
+            var zones = new List<(string Name, double Celsius)>();
+
+            foreach (ManagementObject obj in results)
+            {
+                using (obj)
+                {
+                    uint? highPrecision = TryReadUInt(obj["HighPrecisionTemperature"], out uint hp) ? hp : null;
+                    uint? kelvin = TryReadUInt(obj["Temperature"], out uint k) ? k : null;
+                    double celsius = TemperaturePolicy.FromThermalCounter(highPrecision, kelvin);
+                    if (double.IsFinite(celsius))
+                        zones.Add((obj["Name"]?.ToString() ?? "", celsius));
+                }
+            }
+
+            return TemperaturePolicy.SelectThermalZone(zones, source);
+        }
+        catch (Exception ex)
+        {
+            TemperatureDebug = $"{source}: {ex.Message}";
+            return TemperatureReading.Unavailable;
+        }
+    }
+
+    private static bool TryReadUInt(object? raw, out uint value)
+    {
+        value = 0;
+        if (raw is null)
+            return false;
+
+        try
+        {
+            switch (raw)
+            {
+                case uint u:
+                    value = u;
+                    return true;
+                case ushort us:
+                    value = us;
+                    return true;
+                case int i when i >= 0:
+                    value = (uint)i;
+                    return true;
+                case ulong ul when ul <= uint.MaxValue:
+                    value = (uint)ul;
+                    return true;
+                case long l when l >= 0 && l <= uint.MaxValue:
+                    value = (uint)l;
+                    return true;
+                default:
+                    value = Convert.ToUInt32(raw);
+                    return true;
+            }
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -689,7 +757,8 @@ public readonly record struct PerformanceStats(
     double DownloadMbps,
     double UploadMbps,
     double DiskUsage,
-    TimeSpan Uptime);
+    TimeSpan Uptime,
+    bool IsTemperatureLikelyStatic = false);
 
 public readonly record struct MonthlyNetworkStats(
     double DownloadGb,

@@ -63,6 +63,9 @@ public partial class SettingsWindow : Window
             TemperatureMode =
                 settings.TemperatureMode,
 
+            PawnIoPromptDismissed =
+                settings.PawnIoPromptDismissed,
+
             Theme =
                 settings.Theme
         };
@@ -133,8 +136,88 @@ public partial class SettingsWindow : Window
         TemperatureModeComboBox.SelectedIndex = Enum.IsDefined(Settings.TemperatureMode)
             ? (int)Settings.TemperatureMode : 0;
 
+        UpdatePawnIoStatus();
+
         HotkeyBox.Text =
             hotkeyText;
+    }
+
+    private void UpdatePawnIoStatus()
+    {
+        if (PawnIoStatusText == null || InstallPawnIoButton == null)
+            return;
+
+        PawnIoStatusText.Text = PawnIoManager.GetStatusSummary();
+
+        if (PawnIoManager.IsLoadedInCurrentProcess)
+        {
+            PawnIoStatusText.Foreground = new System.Windows.Media.SolidColorBrush(
+                System.Windows.Media.Color.FromRgb(0x05, 0x96, 0x69));
+            InstallPawnIoButton.Visibility = Visibility.Collapsed;
+        }
+        else if (PawnIoManager.NeedsRestartToActivate)
+        {
+            PawnIoStatusText.Foreground = new System.Windows.Media.SolidColorBrush(
+                System.Windows.Media.Color.FromRgb(0xB4, 0x53, 0x09));
+            InstallPawnIoButton.Content = "Reiniciar para activar PawnIO";
+            InstallPawnIoButton.IsEnabled = true;
+            InstallPawnIoButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            PawnIoStatusText.Foreground = new System.Windows.Media.SolidColorBrush(
+                System.Windows.Media.Color.FromRgb(0xDC, 0x26, 0x26));
+            InstallPawnIoButton.Content = "Instalar controlador PawnIO";
+            InstallPawnIoButton.IsEnabled = true;
+            InstallPawnIoButton.Visibility = Visibility.Visible;
+        }
+    }
+
+    private async void InstallPawnIoButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (PawnIoManager.NeedsRestartToActivate)
+        {
+            PawnIoManager.RestartApplication();
+            return;
+        }
+
+        InstallPawnIoButton.IsEnabled = false;
+        var progress = new Progress<string>(msg => PawnIoStatusText.Text = msg);
+        PawnIoStatusText.Foreground = new System.Windows.Media.SolidColorBrush(
+            System.Windows.Media.Color.FromRgb(0x37, 0x41, 0x51));
+
+        var result = await PawnIoManager.DownloadAndInstallAsync(progress);
+        UpdatePawnIoStatus();
+
+        if (result.Outcome == PawnIoInstallOutcome.Installed)
+        {
+            var restart = MessageBox.Show(
+                this,
+                "PawnIO se instaló correctamente. ¿Deseas reiniciar CPU Monitor ahora para activar la lectura real de temperatura del CPU?",
+                "CPU Monitor",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Information);
+            if (restart == MessageBoxResult.Yes)
+                PawnIoManager.RestartApplication();
+        }
+        else if (result.Outcome == PawnIoInstallOutcome.RebootRequired)
+        {
+            MessageBox.Show(
+                this,
+                result.Message,
+                "CPU Monitor",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        else if (result.Outcome == PawnIoInstallOutcome.Failed)
+        {
+            MessageBox.Show(
+                this,
+                result.Message,
+                "CPU Monitor — Error al instalar PawnIO",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
     }
 
 

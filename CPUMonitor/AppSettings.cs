@@ -33,6 +33,8 @@ public sealed class AppSettings
 
     public TemperatureMode TemperatureMode { get; set; } = TemperatureMode.Auto;
 
+    public bool PawnIoPromptDismissed { get; set; } = false;
+
 
     // =========================================
     // TEMA

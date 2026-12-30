@@ -61,12 +61,34 @@ Check(validCache.Read(TemperatureMode.Windows10, 5000, () => acpi) == acpi &&
       "Expired valid cache never returns stale temperature when sensor disappears");
 
 var oldSettings = JsonSerializer.Deserialize<AppSettings>("{\"Left\":10,\"Top\":20,\"ShowCpuUptime\":false}")!;
-Check(oldSettings.TemperatureMode == TemperatureMode.Auto && !oldSettings.ShowCpuUptime, "Existing settings retain values and default to automatic");
+Check(oldSettings.TemperatureMode == TemperatureMode.Auto && !oldSettings.ShowCpuUptime && !oldSettings.PawnIoPromptDismissed, "Existing settings retain values and default to automatic");
 foreach (var mode in Enum.GetValues<TemperatureMode>())
 {
-    var settings = new AppSettings { Left = 10, Top = 20, TemperatureMode = mode };
+    var settings = new AppSettings { Left = 10, Top = 20, TemperatureMode = mode, PawnIoPromptDismissed = true };
     var saved = JsonSerializer.Serialize(settings);
-    Check(JsonSerializer.Deserialize<AppSettings>(saved)!.TemperatureMode == mode, $"Persist profile {mode}");
+    var loaded = JsonSerializer.Deserialize<AppSettings>(saved)!;
+    Check(loaded.TemperatureMode == mode && loaded.PawnIoPromptDismissed, $"Persist profile {mode} and prompt dismissal");
 }
+
+Check(Math.Abs(TemperaturePolicy.FromThermalCounter(2982, 298) - 25.05) < 0.0001, "Thermal counter prefers HighPrecisionTemperature");
+Check(Math.Abs(TemperaturePolicy.FromThermalCounter(0, 313) - 39.85) < 0.0001, "Thermal counter falls back to whole Kelvin Temperature");
+Check(Math.Abs(TemperaturePolicy.FromThermalCounter(null, 300) - 26.85) < 0.0001, "Thermal counter handles missing HighPrecisionTemperature");
+Check(double.IsNaN(TemperaturePolicy.FromThermalCounter(0, 0)), "Thermal counter rejects zero values");
+
+var tracker = new StaticThermalZoneTracker();
+TemperatureReading lastTracked = TemperatureReading.Unavailable;
+for (int i = 0; i < StaticThermalZoneTracker.StaticSampleThreshold - 1; i++)
+    lastTracked = tracker.Track(new TemperatureReading(25.05, "WMI", IsApproximate: true));
+Check(!lastTracked.IsLikelyStatic, "Static tracker waits for threshold before flagging");
+lastTracked = tracker.Track(new TemperatureReading(25.05, "WMI", IsApproximate: true));
+Check(lastTracked.IsLikelyStatic, "Static tracker flags stuck firmware reading at threshold");
+lastTracked = tracker.Track(new TemperatureReading(42.0, "WMI", IsApproximate: true));
+Check(!lastTracked.IsLikelyStatic, "Static tracker resets when temperature changes");
+for (int i = 0; i < StaticThermalZoneTracker.StaticSampleThreshold; i++)
+    lastTracked = tracker.Track(new TemperatureReading(25.0, "WMI-A", IsApproximate: true));
+Check(lastTracked.IsLikelyStatic, "Static tracker flags repeated WMI-A reading");
+lastTracked = tracker.Track(new TemperatureReading(25.0, "WMI-B", IsApproximate: true));
+Check(!lastTracked.IsLikelyStatic, "Static tracker resets when source changes");
+Check(!tracker.Track(new TemperatureReading(25.0, "CPU", IsApproximate: false)).IsLikelyStatic, "Direct CPU readings are never flagged as static");
 
 Console.WriteLine($"{passed} checks passed.");
